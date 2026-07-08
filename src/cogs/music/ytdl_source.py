@@ -4,31 +4,29 @@ import asyncio
 from typing import List
 
 import discord
-import yt_dlp
 from discord.ext import commands
 
 from .abstract_audio import AbstractAudio
 
+# Options that every YTDL query should use
+_YTDL_GLOBAL_OPTIONS = [
+    "--extract-audio",  # Audio only
+    "--quiet",          # Quiet doesn't quieten much
+    # "-f", "wa",         # Worst audio, because sometimes Bandcamp is too good
+]
 
-YTDL_OPTIONS = {
-    "format": "wa", # Worst audio, because sometimes Bandcamp is too good
-    "extractaudio": True,
-    "audioformat": "mp3",
-    "restrictfilenames": True,
-    "noplaylist": False,
-    "nocheckcertificate": True,
-    "ignoreerrors": False,
-    "logtostderr": True,
-    "quiet": True,
-    "no_warnings": True,
-    "default_search": "auto",
-    "source_address": "0.0.0.0",
-}
-YTDL = yt_dlp.YoutubeDL(YTDL_OPTIONS)
+# The options passed to YTDL
+YTDL_PLAY_OPTIONS = [
+    *_YTDL_GLOBAL_OPTIONS,
+    "--no-playlist",    # Plays this one singular song
+]
 
-# YT-DLP uses a format selector to choose which version to download.
-# In our case, we want the one with best audio.
-FORMAT_SELECTOR = YTDL.build_format_selector(YTDL_OPTIONS['format'])
+YTDL_SEARCH_OPTIONS = [
+    *_YTDL_GLOBAL_OPTIONS,
+    "--dump-json",              # Results in the query returning
+    "--default-search=ytsearch"
+]
+
 
 FFMPEG_OPTIONS = {
     "options": "-vn",
@@ -39,28 +37,7 @@ class YTDLError(commands.CommandError):
     pass
 
 
-def _find_video_url(data: dict) -> str:
-    """
-    Searches the video information returned by yt-dlp, trying to find
-    the backing URL from which the bot can play.
-    """
-    # Websites like YouTube can provide hundreds of different ways of seeing a video
-    #  (The video at 144p, 720p, 1080p, audio only, auto-dubbed audio...)
-    # However, we need the SINGLE URL to play.
-    # ---
-    # YT-DLP figures out which one of these is the one you want, using
-    #  the format string in a "format_selector"
-    # https://github.com/yt-dlp/yt-dlp/blob/cec1f1df792fe521fff2d5ca54b5c70094b3d96a/yt_dlp/YoutubeDL.py#L3047
-    format_to_download = YTDL._select_formats(data['formats'], FORMAT_SELECTOR)
-    if len(format_to_download) == 0:
-        raise YTDLError(f"Unable to find an audio version of {data['url']}")
-    best_format = format_to_download[-1]
-    return best_format['url']
-
-
 class YTDLSource(AbstractAudio):
-
-    YTDL = YTDL
 
     def __init__(self, data: dict, added_by: discord.User):
         self.data = data
@@ -117,21 +94,13 @@ class YTDLSource(AbstractAudio):
 
     async def generate_source(self) -> discord.FFmpegPCMAudio:
         loop = asyncio.get_event_loop()
-        partial = lambda: YTDL.extract_info(
-            self.url,
-            download=False,
-            process=False,
-            extra_info={"noplaylist": True},
-        )
-
-        data = await loop.run_in_executor(None, partial)
+        
+        loop.subprocess_exec(???)
 
         if data is None:
             raise YTDLError(f"Unable to find **{self.name}** ({self.url}).")
         
-        song_url = _find_video_url(data)
-
-        return discord.FFmpegPCMAudio(source=song_url, **FFMPEG_OPTIONS)
+        return discord.FFmpegPCMAudio(source=YTDL.download(), pipe=True, **FFMPEG_OPTIONS)
 
     def create_embed(self):
         embed = (
