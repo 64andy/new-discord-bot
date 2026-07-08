@@ -11,24 +11,22 @@ from .abstract_audio import AbstractAudio
 
 
 YTDL_OPTIONS = {
-    "format": "wa", # Worst audio, because sometimes Bandcamp is too good
-    "extractaudio": True,
-    "audioformat": "mp3",
-    "restrictfilenames": True,
-    "noplaylist": False,
-    "nocheckcertificate": True,
-    "ignoreerrors": False,
+    "extractaudio": True,   # We only care about audio
+    "noplaylist": True,     # If we get a video that's both video and playlist
+                            #   e.g. "?v=...&playlist=..."
+                            # Then we should treat it like a single song, and ignore the playlist
     "logtostderr": True,
     "quiet": True,
-    "no_warnings": True,
-    "default_search": "auto",
-    "source_address": "0.0.0.0",
+    "default_search": "ytsearch",
 }
-YTDL = yt_dlp.YoutubeDL(YTDL_OPTIONS)
+
+def get_ytdl() -> yt_dlp.YoutubeDL:
+    return yt_dlp.YoutubeDL(YTDL_OPTIONS)
 
 # YT-DLP uses a format selector to choose which version to download.
 # In our case, we want the one with best audio.
-FORMAT_SELECTOR = YTDL.build_format_selector(YTDL_OPTIONS['format'])
+with get_ytdl() as ydl:
+    FORMAT_SELECTOR = ydl.build_format_selector(YTDL_OPTIONS['format'])
 
 FFMPEG_OPTIONS = {
     "options": "-vn",
@@ -51,7 +49,8 @@ def _find_video_url(data: dict) -> str:
     # YT-DLP figures out which one of these is the one you want, using
     #  the format string in a "format_selector"
     # https://github.com/yt-dlp/yt-dlp/blob/cec1f1df792fe521fff2d5ca54b5c70094b3d96a/yt_dlp/YoutubeDL.py#L3047
-    format_to_download = YTDL._select_formats(data['formats'], FORMAT_SELECTOR)
+    with get_ytdl() as ydl:
+        format_to_download = ydl._select_formats(data['formats'], FORMAT_SELECTOR)
     if len(format_to_download) == 0:
         raise YTDLError(f"Unable to find an audio version of {data['url']}")
     best_format = format_to_download[-1]
@@ -59,9 +58,6 @@ def _find_video_url(data: dict) -> str:
 
 
 class YTDLSource(AbstractAudio):
-
-    YTDL = YTDL
-
     def __init__(self, data: dict, added_by: discord.User):
         self.data = data
         self.video_id = data["id"]
@@ -85,14 +81,9 @@ class YTDLSource(AbstractAudio):
         loop = asyncio.get_event_loop()
         # Step 1. Ask YouTube for what the user searched for
         # WARNING: `process=True` is VERY expensive, but gives us info like the uploader easier
-        get_song_info = lambda: YTDL.extract_info(search, download=False, process=True)
-        data = await loop.run_in_executor(None, get_song_info)
-        # yt-dlp's API changed: Now, if you do a text search (alexa play idkhow), it uses the 'generic' extractor which is useless
-        # We need to change our query to `ytsearch:idkhow` so it'll use the appropriate extractors
-        if data.get('extractor') == 'generic':
-            get_song_info = lambda: YTDL.extract_info(f"ytsearch:{search}", download=False, process=False)
-            data = await loop.run_in_executor(None, get_song_info)
-
+        with get_ytdl() as ydl:
+            get_song_info = lambda: ydl.extract_info(search, download=False, process=True)
+        data = await loop.run_in_executor(executor=None, func=get_song_info)
 
         if data is None:
             raise YTDLError(f"Couldn't find anything that matches `{search}`")
@@ -104,7 +95,7 @@ class YTDLSource(AbstractAudio):
             data_to_process = [data]
         elif "_type" in data and data["_type"] == "playlist":
             # Is a playlist, each video is inside "entries"
-            data_to_process = list(data["entries"]) # When process=False, 'entries' is a generator
+            data_to_process = data["entries"]
         else:
             print(f"!!! YTDLSource.from_query(): UNKNOWN RETURN TYPE with {search=}")
 
@@ -117,14 +108,15 @@ class YTDLSource(AbstractAudio):
 
     async def generate_source(self) -> discord.FFmpegPCMAudio:
         loop = asyncio.get_event_loop()
-        partial = lambda: YTDL.extract_info(
-            self.url,
-            download=False,
-            process=False,
-            extra_info={"noplaylist": True},
-        )
+        with get_ytdl() as ydl:
+            partial = lambda: ydl.extract_info(
+                self.url,
+                download=False,
+                process=True,
+                extra_info={"noplaylist": True},
+            )
 
-        data = await loop.run_in_executor(None, partial)
+            data = await loop.run_in_executor(executor=None, func=partial)
 
         if data is None:
             raise YTDLError(f"Unable to find **{self.name}** ({self.url}).")
